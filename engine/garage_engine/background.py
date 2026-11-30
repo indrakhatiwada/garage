@@ -1,0 +1,172 @@
+"""Local background removal using a bundled ONNX segmentation model.
+
+No downloader lives here: the weight file ships with the engine, so inference
+never opens a socket. The pipeline follows rembg's IS-Net general-use session,
+reimplemented directly on onnxruntime so the app does not import rembg (which
+fetches models at runtime).
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+import threading
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from .img import _open, _out_path
+from .ops import Ctx
+
+_SIZE = (1024, 1024)
+_MEAN = (0.5, 0.5, 0.5)
+_STD = (1.0, 1.0, 1.0)
+_SESSION_LOCK = threading.Lock()
+
+
+def model_path() -> Path | None:
+    """Find the vendored model in a source checkout or a frozen one-dir bundle."""
+    here = Path(__file__).resolve().parent
+    candidates = [here.parent / "models" / "isnet-general-use.onnx"]
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        root = Path(bundle)
+        candidates += [
+            root / "models" / "isnet-general-use.onnx",
+            root / "garage_engine" / "models" / "isnet-general-use.onnx",
+        ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+@lru_cache(maxsize=1)
+def available() -> bool:
+    try:
+        import onnxruntime  # noqa: F401
+    except ImportError:
+        return False
+    return model_path() is not None
+
+
+@lru_cache(maxsize=1)
+def _session():  # type: ignore[no-untyped-def]
+    import onnxruntime as ort
+
+    path = model_path()
+    if path is None:
+        raise FileNotFoundError("bundled segmentation model is missing")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
+    with _SESSION_LOCK:
+        return ort.InferenceSession(
+            str(path), sess_options=options, providers=["CPUExecutionProvider"]
+        )
+
+
+def _alpha(im: Image.Image) -> Image.Image:
+    """Return a full-size, single-channel cutout mask."""
+    session = _session()
+    small = im.convert("RGB").resize(_SIZE, Image.Resampling.LANCZOS)
+    pixels = np.asarray(small, dtype=np.float32)
+    pixels /= max(float(pixels.max()), 1e-6)
+    tensor = np.zeros((_SIZE[1], _SIZE[0], 3), dtype=np.float32)
+    for channel, (mean, std) in enumerate(zip(_MEAN, _STD)):
+        tensor[:, :, channel] = (pixels[:, :, channel] - mean) / std
+    tensor = tensor.transpose((2, 0, 1))
+    feed = {session.get_inputs()[0].name: np.expand_dims(tensor, 0).astype(np.float32)}
+    prediction = session.run(None, feed)[0][:, 0, :, :]
+    high, low = float(prediction.max()), float(prediction.min())
+    prediction = (prediction - low) / (high - low) if high > low else np.zeros_like(prediction)
+    mask = Image.fromarray(
+        (np.squeeze(prediction) * 255).astype(np.uint8), mode="L"
+    ).resize(im.size, Image.Resampling.LANCZOS)
+
+    # A fixed, gentle clamp removes faint halos without exposing edge controls.
+    values = np.asarray(mask, dtype=np.float32) / 255.0
+    values = np.clip((values - 0.06) / 0.88, 0.0, 1.0)
+    return Image.fromarray((values * 255).astype(np.uint8), mode="L")
+
+
+def _cutout(im: Image.Image) -> Image.Image:
+    rgba = im.convert("RGBA")
+    rgba.putalpha(_alpha(im))
+    rgba.info.clear()
+    return rgba
+
+
+def _png(im: Image.Image) -> bytes:
+    data = io.BytesIO()
+    im.save(data, "PNG", optimize=False, compress_level=6)
+    return data.getvalue()
+
+
+def _write(im: Image.Image, dst: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    with open(dst, "wb") as handle:
+        handle.write(data)
+
+
+def cutout(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """Remove the background from one image and write a transparent PNG copy."""
+    src = str(args["src"])
+    dst = str(
+        args.get("dst")
+        or _out_path(src, str(args.get("out_dir") or ""), ".cutout", ".png")
+    )
+    ctx.step(10, "opening")
+    with _open(src) as source:
+        ctx.step(35, "segmenting")
+        result = _cutout(source)
+    ctx.step(80, "encoding")
+    data = _png(result)
+    _write(result, dst, data)
+    ctx.step(100, "done")
+    return {
+        "src": src,
+        "dst": dst,
+        "bytes": len(data),
+        "width": result.width,
+        "height": result.height,
+    }
+
+
+def remove_background(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """Batch cutouts with shared settings; one bad file never stops the rest."""
+    paths: list[str] = list(args.get("paths") or [])
+    if not paths:
+        raise ValueError("no input files")
+    out_dir = str(args.get("out_dir") or "")
+    results: list[dict[str, Any]] = []
+    failures = 0
+    for index, src in enumerate(paths):
+        ctx.step(index / len(paths) * 100, os.path.basename(src))
+        try:
+            entry = cutout(ctx, {**args, "src": src, "out_dir": out_dir})
+            results.append(entry)
+        except Exception as exc:  # noqa: BLE001 - batches continue after failures
+            failures += 1
+            results.append({"src": src, "error": f"{type(exc).__name__}: {exc}"})
+    ctx.step(100, "done")
+    return {"files": results, "count": len(results), "failed": failures}
+
+
+def preview(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """A bounded transparent PNG the native preview can display."""
+    src = str(args["src"])
+    dst = str(args["dst"])
+    ctx.step(10, "opening")
+    with _open(src) as source:
+        ctx.step(40, "segmenting")
+        result = _cutout(source)
+        result.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    ctx.step(80, "encoding")
+    data = _png(result)
+    _write(result, dst, data)
+    ctx.step(100, "ready")
+    return {"dst": dst, "width": result.width, "height": result.height}

@@ -4,7 +4,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 from typing import Any, Iterator
 
 from .ops import Ctx
@@ -30,20 +32,39 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".heic",
 MAX_OCR_PX = 2600
 
 
+def _tessdata_dir() -> Path | None:
+    """Find bundled language data in development or in a PyInstaller bundle."""
+    candidates = [Path(__file__).parent / "tessdata"]
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates += [Path(bundle) / "garage_engine" / "tessdata", Path(bundle) / "tessdata"]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 def available() -> bool:
-    return shutil.which("tesseract") is not None
+    if shutil.which("tesseract") is not None:
+        return True
+    tessdata = _tessdata_dir()
+    return tessdata is not None and (tessdata / "eng.traineddata").is_file()
 
 
 def languages() -> list[str]:
-    if not available():
-        return []
-    try:
-        out = subprocess.run(
-            ["tesseract", "--list-langs"], capture_output=True, text=True, timeout=20
-        )
-        return [line.strip() for line in out.stdout.splitlines()[1:] if line.strip()]
-    except Exception:  # noqa: BLE001
-        return []
+    found: set[str] = set()
+    if shutil.which("tesseract") is not None:
+        try:
+            out = subprocess.run(
+                ["tesseract", "--list-langs"], capture_output=True, text=True, timeout=20
+            )
+            found.update(line.strip() for line in out.stdout.splitlines()[1:] if line.strip())
+        except Exception:  # noqa: BLE001
+            pass
+    tessdata = _tessdata_dir()
+    if tessdata is not None:
+        found.update(path.stem for path in tessdata.glob("*.traineddata"))
+    return sorted(found)
 
 
 def _is_image(path: str) -> bool:
@@ -87,14 +108,89 @@ def _tesseract_tsv(image: str, lang: str, psm: int = 6) -> list[dict[str, Any]]:
     return rows
 
 
-def _page_raster(page, dpi: int, path: str):
-    """Render a page, clamped so we never invent resolution we don't have."""
+def _effective_dpi(page, dpi: int) -> int:
+    """Clamp dpi so we never invent resolution we don't have."""
     longest_pt = max(page.rect.width, page.rect.height, 1.0)
     effective = min(float(dpi), MAX_OCR_PX / (longest_pt / 72.0))
-    effective = max(96, int(effective))
-    pix = page.get_pixmap(dpi=effective, alpha=False)
+    return max(96, int(effective))
+
+
+def _page_raster(page, dpi: int, path: str):
+    """Render a page, clamped so we never invent resolution we don't have."""
+    pix = page.get_pixmap(dpi=_effective_dpi(page, dpi), alpha=False)
     pix.save(path)
     return pix
+
+
+def _builtin_ocr(page, lang: str, dpi: int, px: tuple[int, int]) -> list[dict[str, Any]]:
+    """OCR a page with the Tesseract engine bundled inside PyMuPDF.
+
+    MuPDF reports word boxes in points; callers work in raster pixels, so
+    scale back to the pixel size they were given. The row shape matches
+    `_tesseract_tsv`, with a neutral confidence since MuPDF has no per-word
+    score here.
+    """
+    tessdata = _tessdata_dir()
+    if tessdata is None:
+        raise ValueError("tesseract not installed")
+    tp = page.get_textpage_ocr(
+        language=lang, dpi=_effective_dpi(page, dpi), full=True, tessdata=str(tessdata)
+    )
+    words = page.get_text("words", textpage=tp)
+    sx = px[0] / max(1.0, page.rect.width)
+    sy = px[1] / max(1.0, page.rect.height)
+    rows: list[dict[str, Any]] = []
+    for x0, y0, x1, y1, word, block, line, word_no in words:
+        text = str(word).strip()
+        if not text:
+            continue
+        rows.append(
+            {
+                "text": text,
+                "conf": 100.0,
+                "left": int(x0 * sx),
+                "top": int(y0 * sy),
+                "width": int((x1 - x0) * sx),
+                "height": int((y1 - y0) * sy),
+                "line": (int(block), int(line), int(word_no)),
+            }
+        )
+    return rows
+
+
+def _image_page(image: str) -> tuple[Any, str | None]:
+    """Open an image as a MuPDF page, normalising to PNG when needed."""
+    try:
+        return pymupdf.open(image), None
+    except Exception:  # noqa: BLE001
+        pass
+    tmp = tempfile.mkdtemp(prefix="garage-ocr-img-")
+    png = os.path.join(tmp, "page.png")
+    with Image.open(image) as im:
+        im.convert("RGB").save(png, format="PNG")
+    return pymupdf.open(png), tmp
+
+
+def _ocr_words(
+    image: str,
+    px: tuple[int, int],
+    lang: str,
+    dpi: int,
+    page: Any | None = None,
+    psm: int = 6,
+) -> list[dict[str, Any]]:
+    """Extract word rows, preferring the CLI and falling back to bundled OCR."""
+    if shutil.which("tesseract") is not None:
+        return _tesseract_tsv(image, lang, psm)
+    if page is not None:
+        return _builtin_ocr(page, lang, dpi, px)
+    doc, tmp = _image_page(image)
+    try:
+        return _builtin_ocr(doc[0], lang, dpi, px)
+    finally:
+        doc.close()
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _open_pdf(src: str, password: str | None = None):
@@ -111,14 +207,20 @@ def _sources(src: str, password: str | None, dpi: int, tmp: str) -> Iterator[dic
     if _is_image(src):
         with Image.open(src) as im:
             width, height = im.size
-        yield {"image": src, "px": (width, height), "page": 1, "index": 0}
+        yield {"image": src, "px": (width, height), "page": 1, "index": 0, "page_ref": None}
         return
     doc = _open_pdf(src, password)
     try:
         for pno in range(doc.page_count):
             image = os.path.join(tmp, f"p{pno}.png")
             pix = _page_raster(doc[pno], dpi, image)
-            yield {"image": image, "px": (pix.width, pix.height), "page": pno + 1, "index": pno}
+            yield {
+                "image": image,
+                "px": (pix.width, pix.height),
+                "page": pno + 1,
+                "index": pno,
+                "page_ref": doc[pno],
+            }
     finally:
         doc.close()
 
@@ -129,22 +231,21 @@ def text(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     if not available():
         raise ValueError("tesseract not installed")
 
+    total = 1
     if not _is_image(src):
         doc = _open_pdf(src, args.get("password"))
         native = "\n".join(doc[p].get_text("text") for p in range(doc.page_count)).strip()
-        count = doc.page_count
+        total = max(1, doc.page_count)
         doc.close()
         if native and not args.get("force"):
-            return {"text": native, "source": "pdf-text", "pages": count}
+            return {"text": native, "source": "pdf-text", "pages": total}
 
     tmp = tempfile.mkdtemp(prefix="garage-ocr-")
     parts: list[str] = []
     try:
-        pages = list(_sources(src, args.get("password"), 300, tmp))
-        total = max(1, len(pages))
-        for i, page in enumerate(pages):
+        for i, page in enumerate(_sources(src, args.get("password"), 300, tmp)):
             ctx.step(10 + i / total * 85, f"page {page['page']}")
-            rows = _tesseract_tsv(page["image"], lang)
+            rows = _ocr_words(page["image"], page["px"], lang, 300, page=page["page_ref"])
             parts.append(" ".join(r["text"] for r in rows))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -173,7 +274,7 @@ def searchable_pdf(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
                 continue  # already has a text layer
             image = os.path.join(tmp, f"p{pno}.png")
             pix = _page_raster(page, dpi, image)
-            rows = _tesseract_tsv(image, lang)
+            rows = _ocr_words(image, (pix.width, pix.height), lang, dpi, page=page)
             scale = page.rect.width / max(1, pix.width)
             for row in rows:
                 word = row["text"]
@@ -251,17 +352,20 @@ def scan_dates(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     src = str(args["src"])
     lang = best_lang(args.get("lang"))
     dpi = int(args.get("dpi", 300))
+    total = 1
+    if not _is_image(src):
+        doc = _open_pdf(src, args.get("password"))
+        total = max(1, doc.page_count)
+        doc.close()
+
     tmp = tempfile.mkdtemp(prefix="garage-dates-")
     found: list[dict[str, Any]] = []
     seen: set[tuple] = set()
-    total = 1
 
     try:
-        pages = list(_sources(src, args.get("password"), dpi, tmp))
-        total = max(1, len(pages))
-        for i, source in enumerate(pages):
+        for i, source in enumerate(_sources(src, args.get("password"), dpi, tmp)):
             ctx.step(i / total * 95, f"page {source['page']}/{total}")
-            rows = _tesseract_tsv(source["image"], lang)
+            rows = _ocr_words(source["image"], source["px"], lang, dpi, page=source["page_ref"])
             width, height = source["px"]
 
             # Join words per line so "2082 - 08 - 06" survives OCR spacing.

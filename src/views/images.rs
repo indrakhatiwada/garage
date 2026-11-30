@@ -1,3 +1,4 @@
+mod background;
 mod editor;
 
 use std::path::PathBuf;
@@ -58,10 +59,11 @@ impl Preset {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
     Compress,
     Edit,
+    Background,
 }
 
 impl Mode {
@@ -69,6 +71,7 @@ impl Mode {
         match self {
             Mode::Compress => "images-mode-compress",
             Mode::Edit => "images-mode-edit",
+            Mode::Background => "images-mode-background",
         }
     }
 
@@ -76,6 +79,7 @@ impl Mode {
         match self {
             Mode::Compress => "Compress",
             Mode::Edit => "Edit & crop",
+            Mode::Background => "Remove background",
         }
     }
 }
@@ -195,6 +199,7 @@ pub struct ImagesView {
     preset: Preset,
     format: Format,
     strip_exif: bool,
+    advanced_open: bool,
     target_kb: u64,
     output_dir: Option<PathBuf>,
     preset_select: Entity<SelectState<SearchableVec<String>>>,
@@ -216,6 +221,13 @@ pub struct ImagesView {
     edit_job: Option<String>,
     original_job: Option<String>,
     editor_source: Option<PathBuf>,
+    // Background removal state
+    bg_preview: Option<PathBuf>,
+    bg_source: Option<PathBuf>,
+    bg_preview_dims: Option<(u32, u32)>,
+    bg_revision: u64,
+    bg_preview_job: Option<String>,
+    bg_job: Option<String>,
     preview_dims: Option<(u32, u32)>,
     crop_draft: Option<Crop>,
     crop_open: bool,
@@ -339,6 +351,7 @@ impl ImagesView {
             preset: Preset::Email,
             format: Format::Jpeg,
             strip_exif: true,
+            advanced_open: false,
             target_kb: 200,
             output_dir,
             preset_select,
@@ -360,6 +373,12 @@ impl ImagesView {
             edit_job: None,
             original_job: None,
             editor_source: None,
+            bg_preview: None,
+            bg_source: None,
+            bg_preview_dims: None,
+            bg_revision: 0,
+            bg_preview_job: None,
+            bg_job: None,
             preview_dims: None,
             crop_draft: None,
             crop_open: false,
@@ -385,6 +404,23 @@ impl ImagesView {
 
     pub(crate) fn set_output_dir(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
         self.output_dir = dir;
+        cx.notify();
+    }
+
+    pub(crate) fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.job = None;
+        self.edited_preview = None;
+        if mode == Mode::Background {
+            self.ensure_background(cx);
+        }
         cx.notify();
     }
 
@@ -422,6 +458,9 @@ impl ImagesView {
         self.editor_source = None;
         if self.mode == Mode::Edit {
             self.ensure_editor(cx);
+        }
+        if self.mode == Mode::Background {
+            self.ensure_background(cx);
         }
         cx.notify();
     }
@@ -609,6 +648,19 @@ impl Render for ImagesView {
         {
             self.info = Some(result.clone());
         }
+        let bg_preview_job: Option<Job> = self.jobs.read(cx).get(&self.bg_preview_job).cloned();
+        if let Some(result) = bg_preview_job.as_ref().and_then(|j| j.result()) {
+            let dst = result.get("dst").and_then(Value::as_str).unwrap_or_default();
+            let next = PathBuf::from(dst);
+            if !dst.is_empty() && self.bg_preview.as_ref() != Some(&next) {
+                self.bg_preview = Some(next);
+                self.bg_preview_dims = result
+                    .get("width")
+                    .and_then(Value::as_u64)
+                    .zip(result.get("height").and_then(Value::as_u64))
+                    .map(|(w, h)| (w as u32, h as u32));
+            }
+        }
         let busy = job.as_ref().map(Job::is_running).unwrap_or(false);
         let result: Option<Value> = if self.mode == Mode::Compress {
             job.as_ref().and_then(|j| j.result()).cloned()
@@ -628,25 +680,7 @@ impl Render for ImagesView {
         let total_before = self.total_before();
         let count = self.files.len();
 
-        let mut modes = super::segmented(cx).flex_wrap();
-        for mode in [Mode::Compress, Mode::Edit] {
-            let selected = self.mode == mode;
-            let button = super::segment(mode.id(), mode.label(), selected);
-            modes = modes.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                this.mode = mode;
-                this.job = None;
-                this.edited_preview = None;
-                cx.notify();
-            })));
-        }
-        let mode_card = card(cx)
-            .child(field_label("Mode", cx))
-            .child(modes)
-            .child(note(
-                "Edit works on the selected image. Compress processes every file in the list.",
-                cx,
-            ));
-
+        // Mode switching now lives in the title bar, so the page stays quiet.
         let compress_controls = div()
             .flex()
             .flex_wrap()
@@ -666,29 +700,18 @@ impl Render for ImagesView {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(field_label("Format", cx))
-                    .child(
-                        Select::new(&self.format_select)
-                            .w(px(160.))
-                            .h(px(36.))
-                            .disabled(busy),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(field_label("Target size", cx))
-                    .child(
-                        Select::new(&self.target_select)
-                            .w(px(160.))
-                            .disabled(self.preset != Preset::Target || busy),
-                    ),
+                Button::new("compress-advanced")
+                    .label(if self.advanced_open {
+                        "Fewer settings"
+                    } else {
+                        "Advanced"
+                    })
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.advanced_open = !this.advanced_open;
+                        cx.notify();
+                    })),
             );
         let output_note = self
             .output_dir
@@ -750,6 +773,9 @@ impl Render for ImagesView {
                     this.reset_edits();
                     this.edited_preview = None;
                     this.load_info(cx);
+                    if this.mode == Mode::Background {
+                        this.ensure_background(cx);
+                    }
                     cx.notify();
                 }));
             cell = cell.child(
@@ -776,7 +802,43 @@ impl Render for ImagesView {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let stage = if let (true, Some((w, h))) = (editable, dims) {
+            let stage = if self.mode == Mode::Background {
+                let mut canvas_box = div()
+                    .relative()
+                    .w_full()
+                    .h(px(280.))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        img("garage/checkerboard.png")
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Fill),
+                    );
+                if let Some(cutout) = self.bg_preview.clone() {
+                    canvas_box = canvas_box.child(
+                        img(cutout)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    );
+                } else {
+                    canvas_box = canvas_box.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(note("Removing background…", cx)),
+                    );
+                }
+                canvas_box
+            } else if let (true, Some((w, h))) = (editable, dims) {
                 let width = panel_width(window)
                     .min(620.)
                     .min(440. * w as f32 / h as f32)
@@ -892,6 +954,12 @@ impl Render for ImagesView {
                             "Drag on the image to choose the crop. Click without dragging for the full image.",
                             cx,
                         ))
+                    })
+                    .when(self.mode == Mode::Background, |el| {
+                        el.child(note(
+                            "Preview shows the transparent cutout. Export writes transparent PNG copies of every listed image.",
+                            cx,
+                        ))
                     }),
             )
         } else {
@@ -929,6 +997,14 @@ impl Render for ImagesView {
                                     this.info = None;
                                     this.reset_edits();
                                     this.edited_preview = None;
+                                    if let Some(id) = this.bg_preview_job.take() {
+                                        this.engine.cancel(&id);
+                                    }
+                                    if let Some(id) = this.bg_job.take() {
+                                        this.engine.cancel(&id);
+                                    }
+                                    this.bg_preview = None;
+                                    this.bg_source = None;
                                     cx.notify();
                                 })),
                         ),
@@ -983,23 +1059,8 @@ impl Render for ImagesView {
 
         if self.mode == Mode::Compress {
             body = body
-                .child(field_label("Compression settings", cx))
                 .child(compress_controls)
-                .child(note(output_note, cx));
-
-            body = body
-                .child(super::setting_row(
-                    "Remove private metadata",
-                    "Strip location, camera details, and EXIF data from exported copies.",
-                    Switch::new("strip-exif")
-                        .checked(self.strip_exif)
-                        .disabled(busy)
-                        .on_click(cx.listener(|t, _, _, cx| {
-                            t.strip_exif = !t.strip_exif;
-                            cx.notify();
-                        })),
-                    cx,
-                ))
+                .child(note(output_note, cx))
                 .child(
                     div().flex().justify_end().pt_2().child(
                         Button::new("image-run")
@@ -1018,6 +1079,64 @@ impl Render for ImagesView {
                     ),
                 )
                 .child(job_progress(job.as_ref(), cx));
+
+            if self.advanced_open {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .mt_2()
+                        .pt_4()
+                        .border_t_1()
+                        .border_color(cx.theme().border.opacity(0.65))
+                        .child(field_label("Advanced", cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_4()
+                                .items_end()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(field_label("Format", cx))
+                                        .child(
+                                            Select::new(&self.format_select)
+                                                .w(px(160.))
+                                                .h(px(36.))
+                                                .disabled(busy),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(field_label("Target size", cx))
+                                        .child(
+                                            Select::new(&self.target_select)
+                                                .w(px(160.))
+                                                .disabled(self.preset != Preset::Target || busy),
+                                        ),
+                                ),
+                        )
+                        .child(super::setting_row(
+                            "Remove private metadata",
+                            "Strip location, camera details, and EXIF data from exported copies.",
+                            Switch::new("strip-exif")
+                                .checked(self.strip_exif)
+                                .disabled(busy)
+                                .on_click(cx.listener(|t, _, _, cx| {
+                                    t.strip_exif = !t.strip_exif;
+                                    cx.notify();
+                                })),
+                            cx,
+                        )),
+                );
+            }
 
             if let Some(result) = result {
                 body = body.child(
@@ -1123,15 +1242,18 @@ impl Render for ImagesView {
             }
         }
 
+        if self.mode == Mode::Background {
+            body = body.child(self.background_settings(cx));
+        }
+
         let metadata = self.metadata_panel(cx);
 
         let mut root = page(window)
             .child(heading(
                 "Images",
-                "Compress a batch or make simple edits locally. GPS and camera metadata are stripped before anything is written.",
+                "Compress, edit, or remove backgrounds locally. GPS and camera metadata are stripped from exports.",
                 cx,
             ))
-            .child(mode_card)
             .child(body);
         if let Some(preview) = preview {
             root = root.child(preview);

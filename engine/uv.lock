@@ -360,12 +360,13 @@ wheels = [
 
 [[package]]
 name = "garage-engine"
-version = "0.2.4"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "c2pa-python" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "onnxruntime" },
     { name = "pillow" },
     { name = "pillow-avif-plugin" },
     { name = "pillow-heif" },
@@ -376,6 +377,7 @@ dependencies = [
 requires-dist = [
     { name = "c2pa-python", specifier = ">=0.39" },
     { name = "numpy", specifier = ">=2" },
+    { name = "onnxruntime", specifier = ">=1.20" },
     { name = "pillow", specifier = ">=11" },
     { name = "pillow-avif-plugin", specifier = ">=1.4" },
     { name = "pillow-heif", specifier = ">=0.20" },

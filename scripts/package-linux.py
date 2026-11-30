@@ -132,14 +132,14 @@ exec "$APPDIR/usr/bin/garage" "$@"
     minimum = max(glibc, key=lambda s: tuple(map(int, s.split('.')))) if glibc else 'unknown'
     metadata = {'version': version, 'architecture': 'x86_64', 'built_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 'minimum_glibc': minimum, 'bundled_libraries': bundled,
-                'python_bundled': True, 'optional_system_tools': ['tesseract', 'gs']}
+                'python_bundled': True, 'optional_system_tools': ['gs']}
     (stage / 'build-info.json').write_text(json.dumps(metadata, indent=2) + '\n')
     (stage / 'README.txt').write_text(f'''Garage {version} — Linux x86_64
 
 Run ./Garage or ./AppRun. The Python engine and document libraries are bundled.
 This local build requires glibc {minimum} or later and a working desktop/Vulkan driver.
-Tesseract (OCR) and Ghostscript are optional system tools. Nepali OCR needs Nepali language data.
-No installation, account, or network connection is used by the app.
+English and Nepali OCR language data and the background-removal model are bundled. Ghostscript is optional.
+Document processing never uses the network. The title bar has a Check for updates button that names the GitHub URL before requesting it; downloads happen only after you click.
 License: AGPL-3.0-or-later. Source: the Garage repository used for this build.
 
 AppImage without FUSE: run --appimage-extract, then squashfs-root/AppRun.

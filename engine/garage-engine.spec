@@ -1,9 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller recipe for the Garage engine.
 
-Produces a `garage-engine` folder containing the executable and its libraries. It still shells out to the
-system `tesseract` and `gs` binaries: those are optional features, not
-bundled, so the app can tell you honestly when they are missing.
+Produces a `garage-engine` folder containing the executable and its libraries.
+OCR language data and the background-removal model are bundled and read from
+disk; a system `tesseract` is still used when present, and `gs` remains an
+optional system tool.
 """
 
 from pathlib import Path
@@ -24,16 +25,27 @@ try:
 except Exception:  # noqa: BLE001 - verification degrades to "unavailable"
     c2pa_binaries = []
 
+# Offline model and OCR language data. Both are read from the bundle, never
+# downloaded; keep the destination names in sync with background.py / ocr.py.
+_models = root / "engine" / "models"
+_tessdata = root / "engine" / "garage_engine" / "tessdata"
+_datas = []
+if _models.is_dir():
+    _datas.append((str(_models), "models"))
+if _tessdata.is_dir():
+    _datas.append((str(_tessdata), "tessdata"))
+
 a = Analysis(
     [str(root / "engine" / "run.py")],
     pathex=[str(root / "engine")],
     binaries=c2pa_binaries,
-    datas=[],
+    datas=_datas,
     hiddenimports=[
         "c2pa",
         "pillow_heif",
         "pillow_avif",
         "PIL._tkinter_finder",
+        "onnxruntime",
     ],
     # Our hook trims PyMuPDF's unused layout models and development headers.
     hookspath=[str(root / "engine" / "hooks")],

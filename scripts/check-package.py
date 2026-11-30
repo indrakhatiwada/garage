@@ -45,6 +45,7 @@ def check_versions() -> str:
 def verify_features(result: dict, version: str, source: str) -> None:
     features = result.get('features', {})
     if (not features.get('pdf') or not features.get('c2pa')
+            or not features.get('ocr') or not features.get('background')
             or result.get('version') != version):
         raise ValueError(f'Packaged engine from {source} is missing required capabilities/version: {result}')
 

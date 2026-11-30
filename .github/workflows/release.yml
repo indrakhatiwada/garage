@@ -38,6 +38,8 @@ jobs:
           python-version: '3.12'
       - name: Verify versions
         run: python scripts/check-package.py versions
+      - name: Fetch offline model
+        run: python scripts/fetch-model.py
       - name: Set up MSVC and Windows SDK
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1

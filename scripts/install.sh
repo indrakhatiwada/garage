@@ -20,6 +20,9 @@ fi
 .venv/bin/pip install --quiet --upgrade pip
 .venv/bin/pip install --quiet -e engine pyinstaller
 
+echo "==> Offline model"
+"$root/.venv/bin/python" "$root/scripts/fetch-model.py"
+
 echo "==> Engine sidecar"
 rm -rf "$root/dist/garage-engine"
 .venv/bin/pyinstaller --noconfirm --clean \

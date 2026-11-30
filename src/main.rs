@@ -14,6 +14,7 @@ mod bs;
 mod engine;
 mod jobs;
 mod success;
+mod update;
 mod views;
 
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::theme::Theme;
-use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -29,11 +30,26 @@ use engine::Engine;
 use jobs::{Jobs, Tool};
 use views::cleanup::CleanupView;
 use views::dates::DatesView;
-use views::images::ImagesView;
+use views::images::{ImagesView, Mode};
 use views::ocr::OcrView;
 use views::pdf::PdfView;
 use views::pdf_workspace::PdfWorkspace;
 use views::redact::RedactView;
+
+#[derive(Debug, Clone)]
+enum UpdateEvent {
+    Check(Result<Option<update::Release>, String>),
+    Progress(f32, String),
+    Done(Result<update::InstallOutcome, String>),
+}
+
+#[derive(Debug, Clone)]
+enum UpdateAction {
+    Restart,
+    OpenFolder(PathBuf),
+}
+
+const REPO_URL: &str = "https://github.com/indrakhatiwada/garage";
 
 const TOOLS: [Tool; 8] = [
     Tool::Images,
@@ -65,7 +81,16 @@ pub struct GarageApp {
     views: Option<Views>,
     output_dir: Option<PathBuf>,
     pdf_expanded: bool,
+    image_expanded: bool,
+    update_release: Option<update::Release>,
+    update_checking: bool,
+    update_status: String,
+    update_progress: f32,
+    update_busy: bool,
+    update_action: Option<UpdateAction>,
+    update_tx: async_channel::Sender<UpdateEvent>,
     _events: Option<Task<()>>,
+    _update_events: Option<Task<()>>,
     _success: Entity<success::SuccessFeedback>,
 }
 
@@ -96,6 +121,18 @@ impl GarageApp {
             }
             Err(message) => (None, Some(message), None),
         };
+
+        // Updates are opt-in: nothing here contacts the network at launch.
+        // This channel carries only results from a button the user pressed.
+        let (update_tx, update_rx) = async_channel::unbounded();
+        let update_events = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = update_rx.recv().await {
+                let alive = this.update(cx, |app, cx| app.apply_update_event(event, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
 
         let output_dir: Option<PathBuf> = None;
         let views = engine.as_ref().map(|engine| Views {
@@ -135,14 +172,133 @@ impl GarageApp {
         Self {
             tool: Tool::Images,
             pdf_expanded: true,
+            image_expanded: true,
+            update_release: None,
+            update_checking: false,
+            update_status: String::new(),
+            update_progress: 0.0,
+            update_busy: false,
+            update_action: None,
+            update_tx,
             engine,
             error,
             jobs,
             views,
             output_dir,
             _events: events,
+            _update_events: Some(update_events),
             _success: success,
         }
+    }
+
+    fn apply_update_event(&mut self, event: UpdateEvent, cx: &mut Context<Self>) {
+        match event {
+            UpdateEvent::Check(Ok(Some(release))) => {
+                self.update_checking = false;
+                self.update_release = Some(release);
+                self.update_status.clear();
+            }
+            UpdateEvent::Check(Ok(None)) => {
+                self.update_checking = false;
+                self.update_status = "Up to date — no newer release found.".into();
+            }
+            UpdateEvent::Check(Err(message)) => {
+                self.update_checking = false;
+                self.update_status = format!("Update check failed: {message}");
+            }
+            UpdateEvent::Progress(pct, note) => {
+                self.update_busy = true;
+                self.update_progress = pct;
+                self.update_status = note;
+            }
+            UpdateEvent::Done(Ok(update::InstallOutcome::Installed)) => {
+                self.update_release = None;
+                self.update_busy = false;
+                self.update_action = None;
+                self.update_status = "Update installed. Restarting…".into();
+                cx.notify();
+                cx.quit(); // the Windows helper relaunches after this exit
+                return;
+            }
+            UpdateEvent::Done(Ok(update::InstallOutcome::NeedsRestart)) => {
+                self.update_release = None;
+                self.update_busy = false;
+                self.update_action = Some(UpdateAction::Restart);
+                self.update_status = "Update installed. Restart to use it.".into();
+            }
+            UpdateEvent::Done(Ok(update::InstallOutcome::DownloadedAt(path))) => {
+                self.update_release = None;
+                self.update_busy = false;
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or(path);
+                self.update_action = Some(UpdateAction::OpenFolder(parent));
+                self.update_status = "Update downloaded; automatic install was unavailable.".into();
+            }
+            UpdateEvent::Done(Err(message)) => {
+                self.update_release = None;
+                self.update_busy = false;
+                self.update_action = None;
+                self.update_status = message;
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.update_checking || self.update_busy {
+            return;
+        }
+        self.update_checking = true;
+        self.update_release = None;
+        self.update_action = None;
+        self.update_status = format!("Checking {}", update::CHECK_URL);
+        let tx = self.update_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("garage-update-check".into())
+            .spawn(move || {
+                let result = update::check(env!("CARGO_PKG_VERSION"));
+                let _ = tx.send_blocking(UpdateEvent::Check(result));
+            });
+        cx.notify();
+    }
+
+    fn start_update_download(&mut self, cx: &mut Context<Self>) {
+        if self.update_busy {
+            return;
+        }
+        let Some(release) = self.update_release.clone() else {
+            return;
+        };
+        self.update_busy = true;
+        self.update_status = "Preparing update…".into();
+        self.update_progress = 0.0;
+        let tx = self.update_tx.clone();
+        let progress_tx = tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("garage-update-download".into())
+            .spawn(move || {
+                let last_pct = std::cell::Cell::new(-1.0);
+                let last_note = std::cell::RefCell::new(String::new());
+                let outcome = update::download_and_install(&release, |pct, note| {
+                    if pct >= last_pct.get() + 1.0 || pct >= 100.0 || note != last_note.borrow().as_str() {
+                        last_pct.set(pct);
+                        *last_note.borrow_mut() = note.to_string();
+                        let _ = progress_tx.send_blocking(UpdateEvent::Progress(pct, note.to_string()));
+                    }
+                });
+                let _ = tx.send_blocking(UpdateEvent::Done(outcome));
+            });
+        cx.notify();
+    }
+
+    fn restart_app(&mut self, cx: &mut Context<Self>) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+        cx.quit();
     }
 
     fn choose_output_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -229,13 +385,20 @@ impl GarageApp {
     fn sidebar(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let mut nav = div().flex().flex_col().gap_1().px_3().py_4();
         for (tool, label, icon) in [
-            (Tool::Images, "Images", "garage/images.svg"),
+            (Tool::Images, "Image tools", "garage/images.svg"),
             (Tool::Pdf, "PDF tools", "garage/pdf-pages.svg"),
             (Tool::Ocr, "OCR", "garage/ocr.svg"),
             (Tool::Cleanup, "Cleanup", "garage/cleanup.svg"),
             (Tool::Dates, "Dates", "garage/dates.svg"),
         ] {
             let pdf = tool == Tool::Pdf;
+            let images = tool == Tool::Images;
+            let group = pdf || images;
+            let expanded = if pdf {
+                self.pdf_expanded
+            } else {
+                self.image_expanded
+            };
             let selected = if pdf {
                 matches!(
                     self.tool,
@@ -274,9 +437,9 @@ impl GarageApp {
                                         .child(label),
                                 )
                             })
-                            .when(!compact && pdf, |d| {
+                            .when(!compact && group, |d| {
                                 d.child(
-                                    Icon::new(if self.pdf_expanded {
+                                    Icon::new(if expanded {
                                         IconName::ChevronDown
                                     } else {
                                         IconName::ChevronRight
@@ -288,6 +451,8 @@ impl GarageApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if pdf {
                             this.pdf_expanded = !this.pdf_expanded;
+                        } else if images {
+                            this.image_expanded = !this.image_expanded;
                         } else {
                             this.tool = tool;
                         }
@@ -366,6 +531,53 @@ impl GarageApp {
                     );
                 }
             }
+            if images && self.image_expanded {
+                let current = self
+                    .views
+                    .as_ref()
+                    .map(|v| v.images.read(cx).mode())
+                    .unwrap_or(Mode::Compress);
+                for (id, label, mode) in [
+                    ("compress", "Compress", Mode::Compress),
+                    ("edit", "Edit & crop", Mode::Edit),
+                    ("background", "Remove background", Mode::Background),
+                ] {
+                    let active = self.tool == Tool::Images && current == mode;
+                    nav = nav.child(
+                        Button::new(SharedString::from(format!("image-nav-{id}")))
+                            .ghost()
+                            .w_full()
+                            .h(px(34.))
+                            .tooltip(label)
+                            .selected(active)
+                            .text_color(if active {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pl(if compact { px(0.) } else { px(33.) })
+                                    .text_xs()
+                                    .child(if compact {
+                                        label.split_whitespace().next().unwrap_or(label)
+                                    } else {
+                                        label
+                                    }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tool = Tool::Images;
+                                if let Some(views) = &this.views {
+                                    views
+                                        .images
+                                        .update(cx, |view, cx| view.set_mode(mode, cx));
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
         }
         let output_label = self
             .output_dir
@@ -378,6 +590,9 @@ impl GarageApp {
                 .pt_3()
                 .border_t_1()
                 .border_color(cx.theme().border)
+                .flex()
+                .flex_col()
+                .gap_1()
                 .child(
                     Button::new("output-folder-pick")
                         .ghost()
@@ -409,7 +624,7 @@ impl GarageApp {
                                     )
                                 }),
                         ),
-                ),
+                )
         );
 
         div()
@@ -462,34 +677,72 @@ impl GarageApp {
             .child(
                 div()
                     .flex()
-                    .when(compact, |el| el.flex_col().items_center())
-                    .gap_2()
+                    .flex_col()
+                    .gap_3()
                     .m_4()
                     .pt_4()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .text_color(cx.theme().muted_foreground)
                     .child(
-                        Icon::default()
-                            .path("garage/privacy.svg")
-                            .size(px(18.))
-                            .flex_shrink_0(),
+                        Button::new("github-repo")
+                            .ghost()
+                            .w_full()
+                            .tooltip(REPO_URL)
+                            .on_click(cx.listener(|_, _, _, cx| cx.open_url(REPO_URL)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .w_full()
+                                    .child(
+                                        Icon::new(IconName::Github)
+                                            .size(px(18.))
+                                            .flex_shrink_0(),
+                                    )
+                                    .when(!compact, |el| {
+                                        el.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .child("github.com/indrakhatiwada/garage"),
+                                        )
+                                    }),
+                            ),
                     )
-                    .when(!compact, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
+                    .child(
+                        div()
+                            .flex()
+                            .when(compact, |el| el.flex_col().items_center())
+                            .gap_2()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                Icon::default()
+                                    .path("garage/privacy.svg")
+                                    .size(px(18.))
+                                    .flex_shrink_0(),
+                            )
+                            .when(!compact, |el| {
+                                el.child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("Private by design"),
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child("Private by design"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .child("Files stay on this device."),
+                                        ),
                                 )
-                                .child(div().text_xs().child("Files stay on this device.")),
-                        )
-                    }),
+                            }),
+                    ),
             )
     }
 
@@ -514,7 +767,8 @@ impl GarageApp {
                         .child(feature_label("Ghostscript", features.ghostscript, cx))
                         .child(feature_label("HEIC", features.heif, cx))
                         .child(feature_label("AVIF", features.avif, cx))
-                        .child(feature_label("C2PA", features.c2pa, cx));
+                        .child(feature_label("C2PA", features.c2pa, cx))
+                        .child(feature_label("Cutout", features.background, cx));
                 }
             }
             None => {
@@ -641,6 +895,60 @@ impl Render for GarageApp {
         let busy = self.jobs.read(cx).running_count();
         let compact = window.viewport_size().width < px(960.);
         let maximized = window.is_maximized();
+        let icon_button = |id: &'static str, icon: IconName, tooltip: String| {
+            Button::new(id)
+                .child(Icon::new(icon).size(px(16.)))
+                .w(px(32.))
+                .h(px(32.))
+                .small()
+                .ghost()
+                .tooltip(tooltip)
+        };
+        let update_button = if let Some(release) = self.update_release.as_ref() {
+            let tooltip = if self.update_busy {
+                format!("Updating v{} — {:.0}%", release.version, self.update_progress)
+            } else {
+                format!(
+                    "Update v{}\nAsset: {}\nChecksums: {}",
+                    release.version, release.asset_url, release.checksum_url
+                )
+            };
+            let button = icon_button("update-download", IconName::RefreshCw, tooltip)
+                .primary()
+                .disabled(self.update_busy)
+                .on_click(cx.listener(|this, _, _, cx| this.start_update_download(cx)));
+            Some(button)
+        } else if self.update_checking {
+            Some(icon_button(
+                "update-checking",
+                IconName::RefreshCw,
+                format!("Requesting {}", update::CHECK_URL),
+            ))
+        } else {
+            let button = icon_button(
+                "update-check",
+                IconName::RefreshCw,
+                format!("Check for updates — requests {}", update::CHECK_URL),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.start_update_check(cx)));
+            Some(button)
+        };
+        let update_action = self.update_action.clone().map(|action| match action {
+            UpdateAction::Restart => icon_button(
+                "update-restart",
+                IconName::RotateCw,
+                "Restart Garage to finish the update".into(),
+            )
+            .primary()
+            .on_click(cx.listener(|this, _, _, cx| this.restart_app(cx))),
+            UpdateAction::OpenFolder(path) => icon_button(
+                "update-open-folder",
+                IconName::ExternalLink,
+                format!("Open downloaded update: {}", path.display()),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path))),
+        });
+        let update_status = self.update_status.clone();
         div()
             .flex()
             .flex_col()
@@ -714,6 +1022,18 @@ impl Render for GarageApp {
                                         } else {
                                             "Ready".to_string()
                                         }),
+                                )
+                            })
+                            .when(update_button.is_some(), |el| el.child(update_button.unwrap()))
+                            .when(update_action.is_some(), |el| el.child(update_action.unwrap()))
+                            .when(!update_status.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .max_w(px(420.))
+                                        .truncate()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(update_status.clone()),
                                 )
                             })
                             .child(

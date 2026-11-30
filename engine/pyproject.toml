@@ -1,6 +1,6 @@
 [project]
 name = "garage-engine"
-version = "0.2.4"
+version = "0.3.0"
 description = "Local document engine for Garage. Never opens a socket."
 requires-python = ">=3.11"
 dependencies = [
@@ -9,6 +9,7 @@ dependencies = [
     "pillow-heif>=0.20",
     "pillow-avif-plugin>=1.4",
     "numpy>=2",
+    "onnxruntime>=1.20",
     "c2pa-python>=0.39",
 ]
 

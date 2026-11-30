@@ -9,6 +9,8 @@ if (-not (Test-Path '.venv/Scripts/python.exe')) {
 $python = Join-Path $root '.venv/Scripts/python.exe'
 & $python -m pip install -e engine pyinstaller
 if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
+& $python scripts/fetch-model.py
+if ($LASTEXITCODE -ne 0) { throw 'Offline model fetch failed.' }
 if (Test-Path 'dist/garage-engine') { Remove-Item -Recurse -Force 'dist/garage-engine' }
 & $python -m PyInstaller --noconfirm --clean --distpath dist --workpath target/pyinstaller engine/garage-engine.spec
 if ($LASTEXITCODE -ne 0) { throw 'Engine packaging failed.' }
@@ -31,7 +33,8 @@ Copy-Item assets/brand/garage.ico "$stage/garage.ico" -Force
 Garage for Windows
 
 Extract this folder and run Garage.exe. Keep the garage-engine folder beside it.
-Python is bundled. OCR needs Tesseract on PATH; Ghostscript is optional.
+Document processing never uses the network; the title bar's Check for updates button names the GitHub URL before requesting it, and downloads only after you click.
+Python, OCR language data, and the background-removal model are bundled. Ghostscript is optional.
 Source: the Garage repository used to build this package. License: AGPL-3.0-or-later.
 '@ | Set-Content "$stage/README.txt"
 if (Test-Path LICENSE) { Copy-Item LICENSE "$stage/LICENSE.txt" -Force }

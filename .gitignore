@@ -3,6 +3,8 @@
 /output
 /tests/*
 !/tests/test_pdf_tools.py
+!/tests/test_background.py
+!/tests/test_ocr.py
 !/tests/fixtures/
 /tests/fixtures/*
 !/tests/fixtures/bs_anchors.csv
@@ -18,6 +20,9 @@ __pycache__/
 htmlcov/
 engine/build
 engine/*.egg-info
+# Model weights are fetched by scripts/fetch-model.py during a build; GitHub
+# rejects commits containing files larger than 100 MB.
+engine/models/*.onnx
 
 # Local agent configuration and instructions
 .agents/

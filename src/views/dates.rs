@@ -2,12 +2,11 @@ use chrono::{Datelike, Local, NaiveDate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable};
-use gpui_kit::component::{Icon, switch::Switch};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, switch::Switch};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{card, field_label, heading, muted, note, page, pill};
+use super::{card, heading, muted, note, page, segment, segmented};
 use crate::bs::{self, BsDate, DateStyle};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,9 +15,16 @@ enum Mode {
     Ad,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Convert,
+    Calendar,
+}
+
 pub struct DatesView {
     selected: NaiveDate,
     mode: Mode,
+    tab: Tab,
     view_year: i32,
     view_month: u32,
     nepali_digits: bool,
@@ -50,6 +56,7 @@ impl DatesView {
         Self {
             selected: today,
             mode: Mode::Bs,
+            tab: Tab::Convert,
             view_year: bs.year,
             view_month: bs.month,
             nepali_digits: false,
@@ -223,12 +230,103 @@ impl DatesView {
         self.copied = Some(text);
         cx.notify();
     }
-}
 
-impl Render for DatesView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bs_today = self.bs();
+    fn render_convert(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let bs_preview = self
+            .bs()
+            .map(|b| format!("{} · {}", b.format(DateStyle::Iso), b.weekday_np()))
+            .unwrap_or_else(|| "—".into());
+        let ad_preview = format!(
+            "{} · {}",
+            self.selected.format("%Y-%m-%d"),
+            self.selected.format("%A")
+        );
+        let bs_out = self.bs_result.clone().unwrap_or_else(|| bs_preview.clone());
+        let ad_out = self.ad_result.clone().unwrap_or_else(|| ad_preview.clone());
+        let input_width = px(super::panel_width(window).min(320.));
+
+        card(cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(muted("Bikram Sambat → Gregorian", cx))
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(bs_out.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(Input::new(&self.bs_input).w(input_width))
+                            .child(
+                                Button::new("bs-convert")
+                                    .label("Convert")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.convert_bs(cx))),
+                            )
+                            .child(
+                                Button::new("copy-bs-result")
+                                    .label("Copy")
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy(bs_out.clone(), cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border.opacity(0.6)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(muted("Gregorian → Bikram Sambat", cx))
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ad_out.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(Input::new(&self.ad_input).w(input_width))
+                            .child(
+                                Button::new("ad-convert")
+                                    .label("Convert")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.convert_ad(cx))),
+                            )
+                            .child(
+                                Button::new("copy-ad-result")
+                                    .label("Copy")
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy(ad_out.clone(), cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_calendar(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let today = Local::now().date_naive();
+        let bs_today = self.bs();
         let first = self.first_weekday();
         let days = self.days_in_view();
         let selected_day = match self.mode {
@@ -250,7 +348,6 @@ impl Render for DatesView {
 
         let weekdays_np = ["आइत", "सोम", "मंगल", "बुध", "बिही", "शुक्र", "शनि"];
         let weekdays_en = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
         let mut grid = div().flex().flex_col().gap_1().w_full();
         let mut header = div().flex().gap_1().w_full();
         for i in 0..7 {
@@ -263,7 +360,7 @@ impl Render for DatesView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(px(26.))
+                    .h(px(24.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -277,14 +374,13 @@ impl Render for DatesView {
         let mut cells: Vec<Option<u32>> = (0..first).map(|_| None).collect();
         cells.extend((1..=days).map(Some));
         cells.resize(cells.len().div_ceil(7) * 7, None);
-
         for week in cells.chunks(7) {
             let mut row = div().flex().gap_1().w_full();
             for cell in week {
                 let mut day_cell = div()
                     .flex_1()
                     .min_w_0()
-                    .h(px(44.))
+                    .h(px(40.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -294,218 +390,37 @@ impl Render for DatesView {
                     let day = *day;
                     let is_selected = selected_day == Some(day);
                     let is_today = today_day == Some(day);
-                    let button = Button::new(SharedString::from(format!("calendar-day-{day}")))
-                        .label(self.num(day as i32))
-                        .w_full()
-                        .h_full()
-                        .when(is_selected, |button| button.primary())
-                        .when(!is_selected, |button| button.ghost())
-                        .when(is_today && !is_selected, |button| {
-                            button
-                                .border_1()
-                                .border_color(cx.theme().primary.opacity(0.6))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_day(day);
-                            cx.notify();
-                        }));
-                    day_cell = day_cell.child(button);
+                    day_cell = day_cell.child(
+                        Button::new(SharedString::from(format!("calendar-day-{day}")))
+                            .label(self.num(day as i32))
+                            .w_full()
+                            .h_full()
+                            .when(is_selected, |button| button.primary())
+                            .when(!is_selected, |button| button.ghost())
+                            .when(is_today && !is_selected, |button| {
+                                button
+                                    .border_1()
+                                    .border_color(cx.theme().primary.opacity(0.6))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_day(day);
+                                cx.notify();
+                            })),
+                    );
                 }
                 row = row.child(day_cell);
             }
             grid = grid.child(row);
         }
 
-        let bs_text = bs_today
-            .map(|b| b.format(DateStyle::Iso))
-            .unwrap_or_else(|| "out of range".into());
-        let bs_long = bs_today
-            .map(|b| b.format(DateStyle::Long))
-            .unwrap_or_default();
-        let bs_dev = bs_today
-            .map(|b| b.format(DateStyle::Devanagari))
-            .unwrap_or_default();
-        let bs_weekday = bs_today.map(|b| b.weekday_np()).unwrap_or("");
-        let ad_iso = self.selected.format("%Y-%m-%d").to_string();
-        let ad_long = self.selected.format("%A, %d %B %Y").to_string();
-        let delta_days = (self.selected - today).num_days();
-
-        let delta_label = match delta_days {
-            0 => "Today".to_string(),
-            d if d > 0 => format!("{d} days from today"),
-            d => format!("{} days ago", -d),
+        let selected_text = match self.mode {
+            Mode::Bs => bs_today
+                .map(|b| b.format(DateStyle::Long))
+                .unwrap_or_else(|| "—".into()),
+            Mode::Ad => self.selected.format("%A, %d %B %Y").to_string(),
         };
 
-        let conversion = card(cx)
-            .child(
-                div()
-                    .flex()
-                    .when(super::panel_width(window) < 600., |el| el.flex_col())
-                    .gap_6()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .flex_1()
-                            .child(field_label("Bikram Sambat", cx))
-                            .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(
-                                if self.nepali_digits {
-                                    bs_dev.clone()
-                                } else {
-                                    bs_text.clone()
-                                },
-                            ))
-                            .child(muted(bs_long, cx))
-                            .child(note(format!("{} · {bs_weekday}", bs_dev), cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .flex_1()
-                            .child(field_label("Gregorian", cx))
-                            .child(
-                                div()
-                                    .text_3xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(ad_iso.clone()),
-                            )
-                            .child(muted(ad_long.clone(), cx))
-                            .child(note(delta_label.clone(), cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("copy-bs")
-                            .label("Copy BS")
-                            .small()
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let text = this
-                                    .bs()
-                                    .map(|b| b.format(DateStyle::Iso))
-                                    .unwrap_or_default();
-                                this.copy(text, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("copy-ad")
-                            .label("Copy AD")
-                            .small()
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let text = this.selected.format("%Y-%m-%d").to_string();
-                                this.copy(text, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("today")
-                            .label("Today")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let today = Local::now().date_naive();
-                                this.set_date(today);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(note("Nepali digits", cx))
-                            .child(
-                                Switch::new("nepali-digits")
-                                    .checked(self.nepali_digits)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.nepali_digits = !this.nepali_digits;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            );
-
-        let converter = card(cx)
-            .child(field_label("Bikram Sambat → Gregorian", cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .child(Input::new(&self.bs_input).w(px(super::panel_width(window).min(280.))))
-                    .child(
-                        Button::new("bs-convert")
-                            .label("Convert →")
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.convert_bs(cx))),
-                    )
-                    .child(
-                        Button::new("copy-bs-result")
-                            .label("Copy")
-                            .small()
-                            .ghost()
-                            .disabled(self.bs_result.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(result) = this.bs_result.clone() {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        result.clone(),
-                                    ));
-                                    this.copied = Some(result);
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .child(match &self.bs_result {
-                Some(result) => note(result.clone(), cx),
-                None => note("Enter a BS date, or pick one from the calendar below.", cx),
-            })
-            .child(field_label("Gregorian → Bikram Sambat", cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .child(Input::new(&self.ad_input).w(px(super::panel_width(window).min(280.))))
-                    .child(
-                        Button::new("ad-convert")
-                            .label("Convert →")
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.convert_ad(cx))),
-                    )
-                    .child(
-                        Button::new("copy-ad-result")
-                            .label("Copy")
-                            .small()
-                            .ghost()
-                            .disabled(self.ad_result.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(result) = this.ad_result.clone() {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        result.clone(),
-                                    ));
-                                    this.copied = Some(result);
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .child(match &self.ad_result {
-                Some(result) => note(result.clone(), cx),
-                None => note("Accepts YYYY-MM-DD, DD/MM/YYYY, or MM/DD/YYYY.", cx),
-            });
-
-        let calendar = card(cx)
+        card(cx)
             .child(
                 div()
                     .flex()
@@ -516,42 +431,37 @@ impl Render for DatesView {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
-                            .child({
-                                let b = Button::new("mode-bs").label("BS").small();
-                                let b = if self.mode == Mode::Bs {
-                                    b.primary()
-                                } else {
-                                    b.ghost()
-                                };
-                                b.on_click(cx.listener(|this, _, _, cx| {
-                                    this.mode = Mode::Bs;
-                                    this.sync_view_to_selection();
-                                    cx.notify();
-                                }))
-                            })
-                            .child({
-                                let b = Button::new("mode-ad").label("AD").small();
-                                let b = if self.mode == Mode::Ad {
-                                    b.primary()
-                                } else {
-                                    b.ghost()
-                                };
-                                b.on_click(cx.listener(|this, _, _, cx| {
-                                    this.mode = Mode::Ad;
-                                    this.sync_view_to_selection();
-                                    cx.notify();
-                                }))
-                            }),
+                            .gap_1()
+                            .child(
+                                Button::new("mode-bs")
+                                    .label("BS")
+                                    .small()
+                                    .when(self.mode == Mode::Bs, |b| b.primary())
+                                    .when(self.mode != Mode::Bs, |b| b.ghost())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mode = Mode::Bs;
+                                        this.sync_view_to_selection();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("mode-ad")
+                                    .label("AD")
+                                    .small()
+                                    .when(self.mode == Mode::Ad, |b| b.primary())
+                                    .when(self.mode != Mode::Ad, |b| b.ghost())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mode = Mode::Ad;
+                                        this.sync_view_to_selection();
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .gap_2()
                             .items_center()
+                            .gap_2()
                             .child(
                                 Button::new("prev-month")
                                     .child(Icon::new(IconName::ChevronLeft).size(px(16.)))
@@ -566,9 +476,7 @@ impl Render for DatesView {
                             .child(
                                 div()
                                     .text_base()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .min_w_0()
-                                    .text_center()
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .child(self.month_title()),
                             )
                             .child(
@@ -584,34 +492,109 @@ impl Render for DatesView {
                             ),
                     ),
             )
-            .child(grid);
+            .child(grid)
+            .child(
+                div()
+                    .mt_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .pt_4(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .justify_between()
+                    .items_end()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(muted("Selected", cx))
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(selected_text.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Button::new("copy-selected")
+                                    .label("Copy")
+                                    .small()
+                                    .secondary()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy(selected_text.clone(), cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("today")
+                                    .label("Today")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let today = Local::now().date_naive();
+                                        this.set_date(today);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(note("Nepali digits", cx))
+                            .child(
+                                Switch::new("nepali-digits")
+                                    .checked(self.nepali_digits)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.nepali_digits = !this.nepali_digits;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+    }
+}
 
-        let footer = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(pill(
-                format!("BS {} – {}", bs::BS_MIN_YEAR, bs::BS_MAX_YEAR),
-                cx.theme().info,
-                cx,
-            ))
-            .child(pill("Nepali · English", cx.theme().muted_foreground, cx))
-            .child(if let Some(copied) = self.copied.clone() {
-                muted(format!("copied {copied}"), cx)
-            } else {
-                note("Click a day, or use the arrows to move months.", cx)
-            });
+impl Render for DatesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = segmented(cx)
+            .child(
+                segment("dates-convert", "Convert", self.tab == Tab::Convert).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.tab = Tab::Convert;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                segment("dates-calendar", "Calendar", self.tab == Tab::Calendar).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.tab = Tab::Calendar;
+                        cx.notify();
+                    }),
+                ),
+            );
+
+        let body = if self.tab == Tab::Convert {
+            self.render_convert(window, cx)
+        } else {
+            self.render_calendar(window, cx)
+        };
+        let copied = self.copied.clone().map(|text| note(format!("Copied {text}"), cx));
 
         page(window)
             .child(heading(
                 "Dates",
-                "Bikram Sambat and Gregorian, both directions. Month lengths come from the canonical table.",
+                "Convert between Bikram Sambat and Gregorian, or browse either calendar.",
                 cx,
             ))
-            .child(conversion)
-            .child(converter)
-            .child(calendar)
-            .child(footer)
+            .child(tabs)
+            .child(body)
+            .when(copied.is_some(), |el| el.child(copied.unwrap()))
     }
 }

@@ -44,6 +44,7 @@ pub struct Features {
     pub heif: bool,
     pub avif: bool,
     pub c2pa: bool,
+    pub background: bool,
     pub version: String,
     pub languages: Vec<String>,
 }
@@ -59,6 +60,7 @@ impl Features {
             heif: flag("heif"),
             avif: flag("avif"),
             c2pa: flag("c2pa"),
+            background: flag("background"),
             version: value
                 .get("version")
                 .and_then(Value::as_str)

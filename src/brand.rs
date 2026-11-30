@@ -29,6 +29,7 @@ bundled_assets! {
     "garage/logo.png" => "../assets/brand/garage-128.png",
     "garage/paper-light.webp" => "../assets/backgrounds/paper-light.webp",
     "garage/paper-dark.webp" => "../assets/backgrounds/paper-dark.webp",
+    "garage/checkerboard.png" => "../assets/backgrounds/checkerboard.png",
     "garage/images.svg" => "../assets/icons/images.svg",
     "garage/compress-pdf.svg" => "../assets/icons/compress-pdf.svg",
     "garage/pdf-pages.svg" => "../assets/icons/pdf-pages.svg",

@@ -4,7 +4,7 @@ A local-first desktop toolkit for PDFs, images, OCR, and Bikram Sambat dates. Fi
 
 ![Garage](assets/screenshots/garage-app.png)
 
-Compress and edit images, organize and convert PDFs, add watermarks or page numbers, protect or unlock PDFs, redact documents, clean up scans, and extract text with local OCR. Exports create new files.
+Compress, edit, and remove backgrounds from images, organize and convert PDFs, add watermarks or page numbers, protect or unlock PDFs, redact documents, clean up scans, and extract text with local OCR. Exports create new files.
 
 ## Setup
 
@@ -24,13 +24,16 @@ Build a portable Windows application from a developer PowerShell:
 
 Keep `Garage.exe` and the `garage-engine` folder together in the extracted output.
 
-Optional system tools: `tesseract` for OCR (with Nepali language data for Nepali text), and `gs` for additional PDF compression.
+OCR language data (English and Nepali) and the IS-Net general-use background-removal model are bundled, so neither needs a download or a system install. A system `tesseract` is still used when available; `gs` remains optional for additional PDF compression.
+
+Updates: Garage never contacts the network on its own. Click **Check for updates** in the title bar to request `https://api.github.com/repos/indrakhatiwada/garage/releases/latest` — the exact URL is shown in the button's tooltip and in the status text while the request runs. If a newer version exists, the button shows the asset and checksum URLs it will download before you click again. Downloads are verified with SHA-256 before install. Documents, images, OCR, and background removal never leave the machine.
 
 ## Development
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e engine
+.venv/bin/python scripts/fetch-model.py
 cargo run
 ```
 
@@ -42,6 +45,8 @@ On Windows, use `.venv\Scripts\python.exe` and `.venv\Scripts\pip.exe` instead o
 cargo test
 PYTHONPATH=engine .venv/bin/python tests/smoke.py
 PYTHONPATH=engine .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+
+The offline assets are vendored in `engine/models/` and `engine/garage_engine/tessdata/`; their provenance and checksums are recorded in the adjacent `NOTICE.md` files.
 ```
 
 ## License

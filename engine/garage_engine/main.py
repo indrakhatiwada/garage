@@ -20,10 +20,10 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from . import cleanup, img, ocr, pdf
+from . import background, cleanup, img, ocr, pdf
 from .ops import Ctx, Ops
 
-VERSION = "0.2.4"
+VERSION = "0.3.0"
 
 _write_lock = threading.Lock()
 
@@ -43,6 +43,7 @@ def features() -> dict[str, bool]:
         "heif": img.heif_available(),
         "avif": img.avif_available(),
         "c2pa": img.c2pa_available(),
+        "background": background.available(),
     }
 
 
@@ -59,6 +60,8 @@ def build_ops() -> Ops:
     ops.register("image.info", img.info)
     ops.register("image.preview", img.preview)
     ops.register("image.redact", img.redact)
+    ops.register("image.background", background.remove_background)
+    ops.register("image.background_preview", background.preview)
 
     # --- pdf ----------------------------------------------------------
     ops.register("pdf.info", pdf.info)
