@@ -63,13 +63,70 @@ def model_path() -> Path | None:
     return None
 
 
+def _windows_dlls() -> str:
+    """Load the bundled x64 DLLs before onnxruntime's extension module.
+
+    A frozen one-dir bundle carries its own python312/VC runtime DLLs, but
+    Windows may otherwise resolve a different (wrong-architecture) copy from
+    the system search path. Preloading by absolute path pins the loaded
+    modules; the returned notes also make CI failures diagnosable.
+    """
+    if os.name != "nt":
+        return ""
+    import ctypes
+
+    roots: list[Path] = []
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        roots += [
+            Path(bundle),
+            Path(bundle) / "onnxruntime" / "capi",
+            Path(bundle) / "_internal",
+            Path(bundle) / "_internal" / "onnxruntime" / "capi",
+        ]
+    exe = Path(sys.executable).resolve().parent
+    roots += [exe, exe / "_internal", exe / "_internal" / "onnxruntime" / "capi"]
+    names = (
+        "python312.dll",
+        "msvcp140.dll",
+        "MSVCP140_1.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "dbghelp.dll",
+        "onnxruntime.dll",
+        "onnxruntime_providers_shared.dll",
+    )
+    notes: list[str] = []
+    for root in dict.fromkeys(roots):
+        if not root.is_dir():
+            continue
+        try:
+            os.add_dll_directory(str(root))
+        except Exception:  # noqa: BLE001 - older Windows or odd paths
+            pass
+        for name in names:
+            path = root / name
+            if not path.is_file():
+                continue
+            try:
+                ctypes.WinDLL(str(path))
+                notes.append(f"loaded {name}")
+            except Exception as exc:  # noqa: BLE001 - record the failing DLL
+                notes.append(f"{name}: {type(exc).__name__}: {exc}")
+    return "; ".join(dict.fromkeys(notes))
+
+
 @lru_cache(maxsize=1)
 def _runtime() -> tuple[bool, str]:
     """Importing onnxruntime is what proves the native provider DLLs loaded."""
     try:
+        try:
+            dll_notes = _windows_dlls()
+        except Exception as exc:  # noqa: BLE001 - diagnostics must not hide the real error
+            dll_notes = f"DLL diagnostics failed: {exc}"
         import onnxruntime  # noqa: F401
     except Exception as exc:  # noqa: BLE001 - a missing DLL is not always ImportError
-        return False, f"ONNX runtime failed to load: {type(exc).__name__}: {exc}"
+        return False, f"ONNX runtime failed to load: {type(exc).__name__}: {exc}. DLLs: {dll_notes or 'none'}"
     return True, ""
 
 
