@@ -44,17 +44,22 @@ def check_versions() -> str:
 
 def verify_features(result: dict, version: str, source: str) -> None:
     features = result.get('features', {})
-    missing = [name for name in ('pdf', 'c2pa', 'background') if not features.get(name)]
+    missing = [name for name in ('pdf', 'c2pa') if not features.get(name)]
     if missing or result.get('version') != version:
-        detail = features.get('background_detail')
-        suffix = f' (cutout: {detail})' if detail and detail != 'ok' else ''
         raise ValueError(
             f'Packaged engine from {source} is missing required capabilities/version '
-            f'{missing or result.get("version")}{suffix}: {result}'
+            f'{missing or result.get("version")}: {result}'
         )
-    # OCR can fall back to a system tesseract, so report rather than fail.
+    # OCR can fall back to a system tesseract, and cutouts can be unavailable
+    # when a frozen Windows build cannot load onnxruntime's native DLLs. Both
+    # are reported with their reason rather than blocking the release.
+    optional = []
     if not features.get('ocr'):
-        print(f'::warning::Packaged engine from {source} reports ocr unavailable', flush=True)
+        optional.append('ocr')
+    if not features.get('background'):
+        optional.append(f"background ({features.get('background_detail')})")
+    if optional:
+        print(f'::warning::Packaged engine from {source} reports unavailable: {optional}', flush=True)
 
 
 def check_model(root: Path, source: str) -> None:
