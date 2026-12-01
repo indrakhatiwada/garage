@@ -44,14 +44,23 @@ def check_versions() -> str:
 
 def verify_features(result: dict, version: str, source: str) -> None:
     features = result.get('features', {})
-    if (not features.get('pdf') or not features.get('c2pa')
-            or result.get('version') != version):
-        raise ValueError(f'Packaged engine from {source} is missing required capabilities/version: {result}')
-    # OCR language data and the segmentation model are bundled, but a feature
-    # flag alone must not block packaging: report it instead of failing CI.
-    missing = [name for name in ('ocr', 'background') if not features.get(name)]
-    if missing:
-        print(f'::warning::Packaged engine from {source} reports {missing} unavailable', flush=True)
+    missing = [name for name in ('pdf', 'c2pa', 'background') if not features.get(name)]
+    if missing or result.get('version') != version:
+        detail = features.get('background_detail')
+        suffix = f' (cutout: {detail})' if detail and detail != 'ok' else ''
+        raise ValueError(
+            f'Packaged engine from {source} is missing required capabilities/version '
+            f'{missing or result.get("version")}{suffix}: {result}'
+        )
+    # OCR can fall back to a system tesseract, so report rather than fail.
+    if not features.get('ocr'):
+        print(f'::warning::Packaged engine from {source} reports ocr unavailable', flush=True)
+
+
+def check_model(root: Path, source: str) -> None:
+    """The segmentation model must ship in the bundle; Garage never fetches it."""
+    if next(root.rglob('isnet-general-use.onnx'), None) is None:
+        raise ValueError(f'Packaged engine from {source} is missing isnet-general-use.onnx')
 
 
 def check_engine(engine: Path, cwd: Path, env: dict[str, str], version: str) -> None:
@@ -64,6 +73,7 @@ def check_engine(engine: Path, cwd: Path, env: dict[str, str], version: str) -> 
     if reply.get('event') != 'done':
         raise ValueError(f'Packaged engine did not reply to ping: {reply}; {result.stderr}')
     verify_features(reply.get('result', {}), version, str(engine))
+    check_model(cwd, str(engine))
 
 
 def check_app(app: Path, cwd: Path, env: dict[str, str], version: str) -> None:
@@ -85,6 +95,7 @@ def check_app(app: Path, cwd: Path, env: dict[str, str], version: str) -> None:
         if text.startswith('ERROR:'):
             raise ValueError(f'{app.name} --check-engine: {text}: {detail}')
         verify_features(json.loads(text), version, str(app))
+        check_model(cwd, str(app))
 
 
 def engine_binary(path: Path) -> Path:

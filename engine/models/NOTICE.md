@@ -21,4 +21,6 @@ accepted.
 ## Why this file is vendored
 
 This model is bundled with the application so that background removal runs entirely
-offline. The app makes **no runtime network calls** to fetch this model.
+offline. The app makes **no automatic network calls** to fetch it: only if a build
+ships without the bundled file can the user explicitly choose to download this same
+pinned asset, which is verified against the SHA-256 above before use.

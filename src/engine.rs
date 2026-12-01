@@ -44,7 +44,12 @@ pub struct Features {
     pub heif: bool,
     pub avif: bool,
     pub c2pa: bool,
+    /// Cutouts work end to end: runtime loaded *and* model file found.
     pub background: bool,
+    pub background_runtime: bool,
+    pub background_model: bool,
+    /// Short reason when `background` is false (for support and CI logs).
+    pub background_detail: String,
     pub version: String,
     pub languages: Vec<String>,
 }
@@ -61,6 +66,13 @@ impl Features {
             avif: flag("avif"),
             c2pa: flag("c2pa"),
             background: flag("background"),
+            background_runtime: flag("background_runtime"),
+            background_model: flag("background_model"),
+            background_detail: f
+                .get("background_detail")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             version: value
                 .get("version")
                 .and_then(Value::as_str)
@@ -105,6 +117,11 @@ impl Engine {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PYTHONUNBUFFERED", "1");
+        // A model downloaded at runtime lives in the user data folder. Let the
+        // engine find it there; respect an explicit override from the user.
+        if std::env::var_os("GARAGE_MODEL_DIR").is_none() {
+            command.env("GARAGE_MODEL_DIR", crate::model::model_dir());
+        }
 
         let mut child = command
             .spawn()
@@ -198,6 +215,14 @@ impl Engine {
 
     fn ping(&self) {
         self.send(&serde_json::json!({ "id": "ping-1", "op": "ping" }));
+    }
+
+    /// Re-read capabilities after the model file changes. The reader thread
+    /// updates `Features` for any id starting with `ping`; unknown job ids are
+    /// ignored by the job board.
+    pub fn refresh_features(&self) {
+        let id = format!("ping-{}", self.0.counter.fetch_add(1, Ordering::SeqCst));
+        self.send(&serde_json::json!({ "id": id, "op": "ping" }));
     }
 
     pub fn kill(&self) {
@@ -380,5 +405,23 @@ mod tests {
     fn no_engine_found() {
         let fixture = Fixture::new("missing");
         assert_eq!(bundled_engine(&fixture.exe()), None);
+    }
+
+    #[test]
+    fn background_reason_is_parsed_separately_from_the_flag() {
+        let reply = serde_json::json!({
+            "version": "0.3.1",
+            "features": {
+                "background": false,
+                "background_runtime": true,
+                "background_model": false,
+                "background_detail": "segmentation model file not found"
+            }
+        });
+        let features = Features::from_result(&reply);
+        assert!(!features.background);
+        assert!(features.background_runtime);
+        assert!(!features.background_model);
+        assert_eq!(features.background_detail, "segmentation model file not found");
     }
 }

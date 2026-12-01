@@ -2,7 +2,8 @@
 //!
 //! The Rust side owns the window, the queue, and the calendar. Every byte of
 //! real work happens in a Python child process over stdin/stdout. No socket is
-//! opened, no request leaves the machine.
+//! opened at launch: the only network paths are the opt-in update checker and
+//! the opt-in segmentation-model download.
 
 // Several helpers are part of the engine/calendar API surface or are used by
 // unit tests rather than the binary itself; keep the build output quiet.
@@ -13,6 +14,7 @@ mod brand;
 mod bs;
 mod engine;
 mod jobs;
+mod model;
 mod success;
 mod update;
 mod views;

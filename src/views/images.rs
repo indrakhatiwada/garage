@@ -59,6 +59,20 @@ impl Preset {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ModelDownload {
+    pub busy: bool,
+    pub pct: f32,
+    pub note: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug)]
+enum ModelDownloadEvent {
+    Progress(f32, String),
+    Done(Result<PathBuf, String>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Compress,
@@ -222,6 +236,8 @@ pub struct ImagesView {
     original_job: Option<String>,
     editor_source: Option<PathBuf>,
     // Background removal state
+    model_download: Option<ModelDownload>,
+    _model_download_task: Option<Task<()>>,
     bg_preview: Option<PathBuf>,
     bg_source: Option<PathBuf>,
     bg_preview_dims: Option<(u32, u32)>,
@@ -373,6 +389,8 @@ impl ImagesView {
             edit_job: None,
             original_job: None,
             editor_source: None,
+            model_download: None,
+            _model_download_task: None,
             bg_preview: None,
             bg_source: None,
             bg_preview_dims: None,

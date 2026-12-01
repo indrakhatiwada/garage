@@ -1,8 +1,9 @@
 //! Opt-in update checker and downloader.
 //!
-//! This module is the only place in the application that touches the network.
+//! Together with `model`, this is one of the two opt-in network paths.
 //! Nothing here runs unless `check()` or `download_and_install()` is called
-//! explicitly, so a normal (offline) launch never opens a socket.
+//! explicitly, so a normal (offline) launch never opens a socket. The shared
+//! HTTPS/redirect helpers below are also used by the model downloader.
 //!
 //! Security rules enforced here:
 //! * HTTPS only, and redirects are handled manually against a small GitHub
@@ -318,13 +319,22 @@ fn agent() -> Agent {
         .build()
 }
 
-fn http_request(url: &str, accept: &str) -> Result<ureq::Response, String> {
+pub(crate) fn http_request(url: &str, accept: &str) -> Result<ureq::Response, String> {
+    http_request_with_timeout(url, accept, REQUEST_TIMEOUT)
+}
+
+/// A longer deadline for large, opt-in downloads (the 171 MiB model).
+pub(crate) fn http_request_with_timeout(
+    url: &str,
+    accept: &str,
+    timeout: Duration,
+) -> Result<ureq::Response, String> {
     if !is_allowed_github_url(url) {
         return Err(format!("Refusing to request a non-GitHub URL: {url}"));
     }
     match agent()
         .get(url)
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(timeout)
         .set("User-Agent", USER_AGENT)
         .set("Accept", accept)
         .call()
@@ -337,7 +347,7 @@ fn http_request(url: &str, accept: &str) -> Result<ureq::Response, String> {
     }
 }
 
-fn redirect_target(response: &ureq::Response) -> Result<Option<String>, String> {
+pub(crate) fn redirect_target(response: &ureq::Response) -> Result<Option<String>, String> {
     if !(300..400).contains(&response.status()) {
         return Ok(None);
     }
@@ -348,7 +358,7 @@ fn redirect_target(response: &ureq::Response) -> Result<Option<String>, String> 
     }
 }
 
-fn is_allowed_github_url(url: &str) -> bool {
+pub(crate) fn is_allowed_github_url(url: &str) -> bool {
     let rest = match url.strip_prefix("https://") {
         Some(rest) if !rest.is_empty() => rest,
         _ => return false,

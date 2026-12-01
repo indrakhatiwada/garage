@@ -14,6 +14,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Offline model fetch failed.' }
 if (Test-Path 'dist/garage-engine') { Remove-Item -Recurse -Force 'dist/garage-engine' }
 & $python -m PyInstaller --noconfirm --clean --distpath dist --workpath target/pyinstaller engine/garage-engine.spec
 if ($LASTEXITCODE -ne 0) { throw 'Engine packaging failed.' }
+$model = @(
+    'dist/garage-engine/_internal/models/isnet-general-use.onnx',
+    'dist/garage-engine/models/isnet-general-use.onnx'
+) | Where-Object { Test-Path (Join-Path $root $_) } | Select-Object -First 1
+if (-not $model) { throw 'Packaged engine is missing the background-removal model.' }
 $previousRustFlags = $env:RUSTFLAGS
 try {
     $env:RUSTFLAGS = "$previousRustFlags -C target-feature=+crt-static".Trim()
@@ -34,7 +39,7 @@ Garage for Windows
 
 Extract this folder and run Garage.exe. Keep the garage-engine folder beside it.
 Document processing never uses the network; the title bar's Check for updates button names the GitHub URL before requesting it, and downloads only after you click.
-Python, OCR language data, and the background-removal model are bundled. Ghostscript is optional.
+Python, OCR language data, and the background-removal model are bundled inside the garage-engine folder. Keep Garage.exe and that folder together in the same directory. If a build lacks the model, the Remove background page can download the pinned file after you opt in; it needs internet and is checksum-verified. Ghostscript is optional.
 Source: the Garage repository used to build this package. License: AGPL-3.0-or-later.
 '@ | Set-Content "$stage/README.txt"
 if (Test-Path LICENSE) { Copy-Item LICENSE "$stage/LICENSE.txt" -Force }

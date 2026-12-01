@@ -22,9 +22,9 @@ Build a portable Windows application from a developer PowerShell:
 ./scripts/build-windows.ps1
 ```
 
-Keep `Garage.exe` and the `garage-engine` folder together in the extracted output.
+Keep `Garage.exe` and the `garage-engine` folder together in the extracted output. Garage is a portable zip, not an installer — there is nothing to reinstall; if a feature is missing, use a complete release package or rebuild.
 
-OCR language data (English and Nepali) and the IS-Net general-use background-removal model are bundled, so neither needs a download or a system install. A system `tesseract` is still used when available; `gs` remains optional for additional PDF compression.
+OCR language data (English and Nepali) and the IS-Net general-use background-removal model are bundled inside the `garage-engine` folder, so neither needs a download or a system install. If an unofficial or damaged build lacks the model, the Remove background page offers an opt-in download of the same pinned file from `https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx`; it needs internet, is saved to your user data folder, and is verified with SHA-256 before use. Nothing is uploaded. A system `tesseract` is still used when available; `gs` remains optional for additional PDF compression.
 
 Updates: Garage never contacts the network on its own. Click **Check for updates** in the title bar to request `https://api.github.com/repos/indrakhatiwada/garage/releases/latest` — the exact URL is shown in the button's tooltip and in the status text while the request runs. If a newer version exists, the button shows the asset and checksum URLs it will download before you click again. Downloads are verified with SHA-256 before install. Documents, images, OCR, and background removal never leave the machine.
 

@@ -1,8 +1,10 @@
 """Background removal checks: PYTHONPATH=engine .venv/bin/python -m unittest discover -s tests -p test_background.py"""
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
@@ -62,6 +64,40 @@ class BackgroundTests(unittest.TestCase):
             dst.write_bytes(b"existing")
             chosen = background._out_path(str(root / "subject.png"), "", ".cutout", ".png")
             self.assertEqual(Path(chosen).name, "subject.cutout-1.png")
+
+    def test_model_path_honours_environment_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / "isnet-general-use.onnx"
+            model.write_bytes(b"model")
+            with patch.dict(os.environ, {"GARAGE_MODEL_DIR": directory}):
+                self.assertEqual(background.model_path(), model)
+
+    def test_model_path_finds_frozen_bundle_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / "_internal" / "models" / "isnet-general-use.onnx"
+            model.parent.mkdir(parents=True)
+            model.write_bytes(b"model")
+            with patch.dict(os.environ, {"GARAGE_MODEL_DIR": ""}), \
+                    patch.object(background.sys, "_MEIPASS", directory, create=True), \
+                    patch.object(background, "__file__",
+                                 str(Path(directory) / "garage_engine" / "background.py")):
+                self.assertEqual(background.model_path(), model)
+
+    def test_status_explains_a_missing_model(self):
+        with patch.object(background, "model_path", return_value=None), \
+                patch.object(background, "_runtime", return_value=(True, "")):
+            status = background.status()
+        self.assertFalse(status["background"])
+        self.assertTrue(status["background_runtime"])
+        self.assertFalse(status["background_model"])
+        self.assertIn("model", status["background_detail"])
+
+    def test_status_explains_a_missing_runtime(self):
+        with patch.object(background, "_runtime",
+                          return_value=(False, "ONNX runtime failed to load: OSError: bad dll")):
+            status = background.status()
+        self.assertFalse(status["background"])
+        self.assertIn("ONNX runtime", status["background_detail"])
 
 
 if __name__ == "__main__":

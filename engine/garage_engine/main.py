@@ -23,7 +23,7 @@ from typing import Any, Callable
 from . import background, cleanup, img, ocr, pdf
 from .ops import Ctx, Ops
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 _write_lock = threading.Lock()
 
@@ -35,7 +35,8 @@ def emit(payload: dict[str, Any]) -> None:
         sys.stdout.flush()
 
 
-def features() -> dict[str, bool]:
+def features() -> dict[str, bool | str]:
+    cutout = background.status()
     return {
         "pdf": pdf.available(),
         "ocr": ocr.available(),
@@ -43,7 +44,7 @@ def features() -> dict[str, bool]:
         "heif": img.heif_available(),
         "avif": img.avif_available(),
         "c2pa": img.c2pa_available(),
-        "background": background.available(),
+        **cutout,
     }
 
 

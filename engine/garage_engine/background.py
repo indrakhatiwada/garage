@@ -25,33 +25,86 @@ from .ops import Ctx
 _SIZE = (1024, 1024)
 _MEAN = (0.5, 0.5, 0.5)
 _STD = (1.0, 1.0, 1.0)
+_MODEL = "isnet-general-use.onnx"
 _SESSION_LOCK = threading.Lock()
+
+
+def _candidates() -> list[Path]:
+    """Every place a source checkout or a frozen bundle may keep the model."""
+    here = Path(__file__).resolve().parent
+    paths = [here.parent / "models" / _MODEL]
+    override = os.environ.get("GARAGE_MODEL_DIR")
+    if override:
+        paths.insert(0, Path(override) / _MODEL)
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        root = Path(bundle)
+        paths += [
+            root / "models" / _MODEL,
+            root / "garage_engine" / "models" / _MODEL,
+            # PyInstaller 6 makes _MEIPASS the _internal folder, but some
+            # versions/layouts point it at the bundle root instead.
+            root / "_internal" / "models" / _MODEL,
+        ]
+    exe = Path(sys.executable).resolve().parent
+    paths += [
+        exe / "_internal" / "models" / _MODEL,
+        exe / "models" / _MODEL,
+        exe.parent / "models" / _MODEL,
+    ]
+    return paths
 
 
 def model_path() -> Path | None:
     """Find the vendored model in a source checkout or a frozen one-dir bundle."""
-    here = Path(__file__).resolve().parent
-    candidates = [here.parent / "models" / "isnet-general-use.onnx"]
-    bundle = getattr(sys, "_MEIPASS", None)
-    if bundle:
-        root = Path(bundle)
-        candidates += [
-            root / "models" / "isnet-general-use.onnx",
-            root / "garage_engine" / "models" / "isnet-general-use.onnx",
-        ]
-    for path in candidates:
+    for path in _candidates():
         if path.is_file():
             return path
     return None
 
 
 @lru_cache(maxsize=1)
-def available() -> bool:
+def _runtime() -> tuple[bool, str]:
+    """Importing onnxruntime is what proves the native provider DLLs loaded."""
     try:
         import onnxruntime  # noqa: F401
-    except ImportError:
-        return False
-    return model_path() is not None
+    except Exception as exc:  # noqa: BLE001 - a missing DLL is not always ImportError
+        return False, f"ONNX runtime failed to load: {type(exc).__name__}: {exc}"
+    return True, ""
+
+
+def runtime_available() -> bool:
+    return _runtime()[0]
+
+
+@lru_cache(maxsize=1)
+def available() -> bool:
+    runtime_ok, _ = _runtime()
+    return runtime_ok and model_path() is not None
+
+
+def status() -> dict[str, object]:
+    """Report capability and the reason it is unavailable, for ping and CI."""
+    runtime_ok, detail = _runtime()
+    path = model_path()
+    model_ok = path is not None
+    if not runtime_ok:
+        reason = detail
+    elif not model_ok:
+        reason = "segmentation model file not found"
+        print(
+            "[background] model not found; looked in: "
+            + ", ".join(str(candidate) for candidate in _candidates()),
+            file=sys.stderr,
+        )
+    else:
+        reason = "ok"
+    return {
+        "background": runtime_ok and model_ok,
+        "background_runtime": runtime_ok,
+        "background_model": model_ok,
+        "background_detail": reason,
+    }
 
 
 @lru_cache(maxsize=1)

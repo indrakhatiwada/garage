@@ -9,6 +9,8 @@ optional system tool.
 
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
 root = Path(SPECPATH).parent
 
 # The official C2PA SDK loads a native library at runtime; PyInstaller does
@@ -28,17 +30,28 @@ except Exception:  # noqa: BLE001 - verification degrades to "unavailable"
 # Offline model and OCR language data. Both are read from the bundle, never
 # downloaded; keep the destination names in sync with background.py / ocr.py.
 _models = root / "engine" / "models"
+_model_file = _models / "isnet-general-use.onnx"
+if not _model_file.is_file():
+    raise FileNotFoundError(
+        f"Background-removal model missing: {_model_file}. "
+        "Run scripts/fetch-model.py before packaging."
+    )
 _tessdata = root / "engine" / "garage_engine" / "tessdata"
-_datas = []
-if _models.is_dir():
-    _datas.append((str(_models), "models"))
+_datas = [(str(_models), "models")]
 if _tessdata.is_dir():
     _datas.append((str(_tessdata), "tessdata"))
+
+# onnxruntime's native provider DLLs / pyd files are loaded through ctypes;
+# a bare hiddenimport is not enough on Windows, so stage them explicitly.
+try:
+    _onnxruntime_binaries = collect_dynamic_libs("onnxruntime")
+except Exception:  # noqa: BLE001 - the upstream hook may already handle this
+    _onnxruntime_binaries = []
 
 a = Analysis(
     [str(root / "engine" / "run.py")],
     pathex=[str(root / "engine")],
-    binaries=c2pa_binaries,
+    binaries=c2pa_binaries + _onnxruntime_binaries,
     datas=_datas,
     hiddenimports=[
         "c2pa",
@@ -46,6 +59,7 @@ a = Analysis(
         "pillow_avif",
         "PIL._tkinter_finder",
         "onnxruntime",
+        "onnxruntime.capi.onnxruntime_pybind11_state",
     ],
     # Our hook trims PyMuPDF's unused layout models and development headers.
     hookspath=[str(root / "engine" / "hooks")],
