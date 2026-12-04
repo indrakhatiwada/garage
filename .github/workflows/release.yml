@@ -138,7 +138,10 @@ jobs:
             exit 0
           fi
           if [ -z "$state" ]; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes --title "Garage $version"
+            notes="$GITHUB_WORKSPACE/release-notes.md"
+            gh api "repos/$GITHUB_REPOSITORY/contents/docs/releases/$version.md?ref=$RELEASE_TAG" \
+              --header 'Accept: application/vnd.github.raw+json' > "$notes"
+            gh release create "$RELEASE_TAG" --verify-tag --draft --notes-file "$notes" --title "Garage $version"
           fi
           gh release upload "$RELEASE_TAG" "${assets[@]}" SHA256SUMS --clobber
           gh release edit "$RELEASE_TAG" --draft=false

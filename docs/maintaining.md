@@ -53,7 +53,9 @@ Use **Actions → Build and release → Run workflow** to try a build first.
 To publish a release:
 
 1. Set the same version in `Cargo.toml`, `engine/pyproject.toml`, and the
-   `VERSION` constant in `engine/garage_engine/main.py`.
+   `VERSION` constant in `engine/garage_engine/main.py`, and update `Cargo.lock`.
+   Add the release changelog at `docs/releases/MAJOR.MINOR.PATCH.md`; the workflow
+   uses this file as the GitHub release notes.
 2. Commit and push the changes, including the workflow and test fixture.
 3. Tag that commit and push the tag (replace the example version as needed):
 

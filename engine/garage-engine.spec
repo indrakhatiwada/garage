@@ -8,10 +8,15 @@ optional system tool.
 """
 
 from pathlib import Path
+import sys
 
 from PyInstaller.utils.hooks import collect_dynamic_libs
 
 root = Path(SPECPATH).parent
+
+# Stripping PE binaries can invalidate the bundled Python DLL on Windows
+# ("Bad Image" at startup). Keep stripping enabled only on Unix builds.
+strip_binaries = sys.platform != "win32"
 
 # The official C2PA SDK loads a native library at runtime; PyInstaller does
 # not discover it from the ctypes call, so stage it explicitly.
@@ -89,7 +94,7 @@ exe = EXE(
     name="garage-engine",
     debug=False,
     bootloader_ignore_signals=False,
-    strip=True,
+    strip=strip_binaries,
     upx=False,
     console=True,
     disable_windowed_traceback=False,
@@ -102,7 +107,7 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    strip=True,
+    strip=strip_binaries,
     upx=False,
     name="garage-engine",
 )

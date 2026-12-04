@@ -23,7 +23,7 @@ from typing import Any, Callable
 from . import background, cleanup, img, ocr, pdf
 from .ops import Ctx, Ops
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 
 _write_lock = threading.Lock()
 

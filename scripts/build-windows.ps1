@@ -45,4 +45,6 @@ Source: the Garage repository used to build this package. License: AGPL-3.0-or-l
 if (Test-Path LICENSE) { Copy-Item LICENSE "$stage/LICENSE.txt" -Force }
 $archive = Join-Path $root "dist/Garage-$version-windows-x86_64.zip"
 Compress-Archive -Path $stage -DestinationPath $archive -Force
+& $python scripts/check-package.py packages
+if ($LASTEXITCODE -ne 0) { throw 'Extracted Windows package failed engine checks.' }
 Write-Host "Created $archive"
